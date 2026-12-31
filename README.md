@@ -13,6 +13,8 @@ An SKSE plugin for Skyrim SE / AE that makes player and NPC eyes look into the c
 
 The plugin hooks the engine's face-animation update (Address Library ID 26598, chained with MFG Fix) and writes the four eye-direction values into the final face buffer after everything else has run. It works with OStim, SexLab and Flower Girls scenes, and for the player's idle behaviour outside scenes.
 
+With [SkyrimNet](https://github.com/FatelessAI/SkyrimNet-GamePlugin) installed, the eyes also follow its conversations: when it turns a character's head to someone (normally the one they are talking to), the eyes look at that person, the player or another NPC. The plugin only reads the engine's head-tracking target, so there is nothing to set up, and look-ats set by quests or other mods are followed too. Without SkyrimNet nothing changes. `bFollowSkyrimNet = 0` turns it off.
+
 ## Built with AI assistance
 
 The C++ was written by Claude (Anthropic) through Claude Code, from my designs, my reading of the open-source MFG Fix code, and my in-game testing and logs. The mod contains no AI-made art, textures, meshes or sounds.

@@ -74,6 +74,9 @@ namespace Eyes
 			float             awayYaw{ 0.0f };    // current glance offset in degrees
 			float             awayPitch{ 0.0f };
 			bool              idleSource{ false };  // this actor is driven by the "player idle" rule, not by a scene
+			bool              conversation{ false };  // looking at whoever the head is turned to, not at the camera
+			RE::ActorHandle   partner{};              // the one the head was last turned to
+			float             partnerHold{ 0.0f };    // seconds the eyes stay on them once the head is let go
 			float             leaveT{ -1.0f };      // >= 0: no longer a target, fading back to the engine's eyes
 			int               slot{ -1 };  // entry in the hook table
 			// FaceLab gaze path
@@ -537,6 +540,25 @@ namespace Eyes
 			}
 		}
 
+		// Where the actor's eyes are and which way the animated head points (forward, right, up). False without a humanoid head bone.
+		bool HeadFrame(RE::Actor* a_actor, RE::NiPoint3& a_eyes, RE::NiPoint3& a_f, RE::NiPoint3& a_r, RE::NiPoint3& a_u)
+		{
+			auto* head = g_cal.ok ? HeadNode(a_actor) : nullptr;
+			if (!head) {
+				return false;
+			}
+			const auto& R = head->world.rotate;
+			const auto  cf = Col(R, g_cal.fwdIdx);
+			const auto  cu = Col(R, g_cal.upIdx);
+			a_f = { cf.x * g_cal.fwdSign, cf.y * g_cal.fwdSign, cf.z * g_cal.fwdSign };
+			a_u = { cu.x * g_cal.upSign, cu.y * g_cal.upSign, cu.z * g_cal.upSign };
+			a_r = { a_f.y * a_u.z - a_f.z * a_u.y, a_f.z * a_u.x - a_f.x * a_u.z, a_f.x * a_u.y - a_f.y * a_u.x };  // f x u = actor's right
+			// the head bone sits at the base of the skull; the eyes are about 7 units forward and 10 up
+			a_eyes = { head->world.translate.x + a_f.x * 7.0f + a_u.x * 10.0f, head->world.translate.y + a_f.y * 7.0f + a_u.y * 10.0f,
+				head->world.translate.z + a_f.z * 7.0f + a_u.z * 10.0f };
+			return true;
+		}
+
 		float RandF(float a_lo, float a_hi)
 		{
 			static std::mt19937 rng{ std::random_device{}() };
@@ -586,7 +608,7 @@ namespace Eyes
 		// Flutter scheduler. Only asks; the hook plays it. Waits for a calm moment: on the camera, not mid-glance, not released.
 		void UpdateFlutter(RE::Actor* a_actor, State& a_st, float a_dt, bool a_released)
 		{
-			if (!g_cfg.flutter || !g_hooked || a_st.slot < 0) {
+			if (!g_cfg.flutter || !g_hooked || a_st.slot < 0 || a_st.conversation) {  // a flutter is for the camera, not for small talk
 				a_st.fluNext = -1.0f;
 				a_st.fluLeft = 0.0f;
 				return;
@@ -831,21 +853,7 @@ if (n == 0) {
 			}
 			TryCalibrate(a_actor);
 			RE::NiPoint3 origin{}, f{}, r{}, u{};
-			bool         headFrame = false;
-			if (g_cal.ok) {
-				if (auto* head = HeadNode(a_actor)) {
-					const auto& R = head->world.rotate;
-					const auto  cf = Col(R, g_cal.fwdIdx);
-					const auto  cu = Col(R, g_cal.upIdx);
-					f = { cf.x * g_cal.fwdSign, cf.y * g_cal.fwdSign, cf.z * g_cal.fwdSign };
-					u = { cu.x * g_cal.upSign, cu.y * g_cal.upSign, cu.z * g_cal.upSign };
-					r = { f.y * u.z - f.z * u.y, f.z * u.x - f.x * u.z, f.x * u.y - f.y * u.x };  // f x u = actor's right
-					// the head bone sits at the base of the skull; the eyes are about 7 units forward and 10 up
-					origin = { head->world.translate.x + f.x * 7.0f + u.x * 10.0f, head->world.translate.y + f.y * 7.0f + u.y * 10.0f,
-						head->world.translate.z + f.z * 7.0f + u.z * 10.0f };
-					headFrame = true;
-				}
-			}
+			const bool   headFrame = HeadFrame(a_actor, origin, f, r, u);
 			if (!headFrame) {
 				// fallback: the engine's eye vector (follows the body heading, not the animated head)
 				RE::NiPoint3 dir{};
@@ -1072,6 +1080,56 @@ const float ty = Clamp((yawDeg + a_st.awayYaw) / g_cfg.maxYaw, -1.0f, 1.0f) * aw
 					++st.uiForeign;
 				}
 			}
+		}
+
+		// ---- SkyrimNet conversations ----------------------------------------------------------------------------------------------
+		// SkyrimNet turns an NPC's head to its conversation partner through the engine's "script" head-tracking slot, and the eyes follow that head.
+		// Nothing is asked of SkyrimNet itself, so its settings and timing apply to the eyes too. The slot does not say who set it: with SkyrimNet
+		// installed, the look-ats of quest scenes and of other mods (Papyrus SetLookAt) are followed as well.
+		bool          g_skyrimNet{ false };     // SkyrimNet.dll is loaded
+		constexpr int kMaxConversation = 12;  // of the kHookSlots, the rest is for scenes and nearby characters
+		// The engine drops the look-at at the end of every spoken sentence; this bridges the gap when it is set again soon.
+		constexpr float kPartnerHold = 0.5f;
+
+		// Who the head is turned to while such a look-at is set, or null. The engine follows the highest slot in use, so a fight or a package that
+		// takes the head away takes the eyes away too.
+		RE::NiPointer<RE::Actor> ConversationPartner(RE::Actor* a_actor)
+		{
+			using Slot = RE::HighProcessData::HEAD_TRACK_TYPE;
+			const auto* process = a_actor->GetActorRuntimeData().currentProcess;
+			const auto* high = process ? process->high : nullptr;
+			if (!high || !high->headTracked[Slot::kScript]) {
+				return nullptr;
+			}
+			for (int i = Slot::kTotal - 1; i >= Slot::kScript; --i) {
+				if (!high->headTracked[i]) {
+					continue;
+				}
+				if (const auto ref = high->headTrackTarget[i].get()) {
+					auto* target = ref->As<RE::Actor>();
+					return RE::NiPointer<RE::Actor>(target && target != a_actor && target->Is3DLoaded() ? target : nullptr);
+				}
+			}
+			return nullptr;
+		}
+
+		// The point to look at on a_target: the eyes, or the camera when that is where the player sees from.
+		RE::NiPoint3 PartnerEyes(RE::Actor* a_target, const RE::NiPoint3& a_cam)
+		{
+			if (a_target->IsPlayerRef()) {
+#ifdef FW_VR_BUILD
+				return a_cam;
+#else
+				if (auto* pc = RE::PlayerCamera::GetSingleton(); pc && pc->IsInFirstPerson()) {
+					return a_cam;
+				}
+#endif
+			}
+			RE::NiPoint3 eyes{}, f{}, r{}, u{};
+			if (!HeadFrame(a_target, eyes, f, r, u)) {
+				a_target->GetEyeVector(eyes, f, false);  // a creature without a humanoid head
+			}
+			return eyes;
 		}
 
 		Clock::time_point g_lastFactionScan{};
@@ -1311,7 +1369,55 @@ const float ty = Clamp((yawDeg + a_st.awayYaw) / g_cfg.maxYaw, -1.0f, 1.0f) * aw
 						it = g_state.emplace(e.formID, State{}).first;
 					}
 					it->second.idleSource = e.force;
+					it->second.conversation = false;
 					Drive(actor, it->second, cam, dt);
+				}
+			}
+			// SkyrimNet conversations: the eyes go where the head is turned, to the player or another NPC. The actor filters are about the camera and do not
+			// apply. Actors of a scene framework in use are left to their scene, and nearby characters return to the camera when the conversation lets them go.
+			if (g_skyrimNet && g_cfg.followSkyrimNet && !paused) {
+				if (auto* lists = RE::ProcessLists::GetSingleton()) {
+					int driven = 0;
+					for (auto& h : lists->highActorHandles) {
+						if (driven >= kMaxConversation) {
+							break;
+						}
+						const auto ptr = h.get();
+						auto*      actor = ptr.get();
+						if (!actor || actor->IsPlayerRef() || actor->IsDead() || !actor->Is3DLoaded() || !actor->GetFaceGenAnimationData()) {
+							continue;
+						}
+						const auto id = actor->GetFormID();
+						if (std::ranges::any_of(sources, [id](const ActorEntry& e) { return e.formID == id; })) {
+							continue;
+						}
+						auto       it = g_state.find(id);
+						auto       partner = ConversationPartner(actor);
+						const bool turned = partner != nullptr;
+						if (!turned && it != g_state.end() && it->second.conversation && it->second.partnerHold > 0.0f) {
+							it->second.partnerHold -= dt;
+							partner = it->second.partner.get();
+						}
+						if (!partner || !partner->Is3DLoaded()) {
+							continue;
+						}
+						++driven;
+						g_curScene = "conversation";
+						seen[id] = true;
+						if (it == g_state.end()) {
+							if (g_cfg.diag) {
+								logger::info("eye contact started on {:08X} ({}, head turned to {:08X})", id, actor->GetName(), partner->GetFormID());
+							}
+							it = g_state.emplace(id, State{}).first;
+						}
+						it->second.idleSource = true;
+						it->second.conversation = true;
+						if (turned) {
+							it->second.partner = partner->GetHandle();
+							it->second.partnerHold = kPartnerHold;
+						}
+						Drive(actor, it->second, PartnerEyes(partner.get(), cam), dt);
+					}
 				}
 			}
 			auto* uiMgr = RE::UI::GetSingleton();
@@ -1392,7 +1498,9 @@ const float ty = Clamp((yawDeg + a_st.awayYaw) / g_cfg.maxYaw, -1.0f, 1.0f) * aw
 							}
 							it = g_state.emplace(e.formID, State{}).first;
 						}
+						g_curScene = "nearby";
 						it->second.idleSource = true;  // not in a scene: with the camera behind them their eyes stay natural
+						it->second.conversation = false;
 						Drive(actor, it->second, cam, dt);
 					}
 				}
@@ -1465,7 +1573,7 @@ const float ty = Clamp((yawDeg + a_st.awayYaw) / g_cfg.maxYaw, -1.0f, 1.0f) * aw
 
 	std::uint32_t Frameworks()
 	{
-		return (g_api ? 1u : 0u) | (g_slFaction ? 2u : 0u) | (g_fgFaction ? 4u : 0u);
+		return (g_api ? 1u : 0u) | (g_slFaction ? 2u : 0u) | (g_fgFaction ? 4u : 0u) | (g_skyrimNet ? 8u : 0u);
 	}
 
 	namespace
@@ -1553,6 +1661,7 @@ s.nearbyRadius = std::max(s.nearbyRadius, 1.0f);
 		s.includePlayer = flg("bIncludePlayer", s.includePlayer);
 		s.playerIdle = flg("bPlayerIdle", s.playerIdle);
 		s.pauseInConversation = flg("bPauseInConversation", s.pauseInConversation);
+		s.followSkyrimNet = flg("bFollowSkyrimNet", s.followSkyrimNet);
 		s.idleDelay = flt("fIdleDelay", s.idleDelay);
 		s.idleGiveUp = flt("fIdleGiveUp", s.idleGiveUp);
 		s.useOStim = flg("bUseOStim", s.useOStim);
@@ -1622,7 +1731,7 @@ s.lookAway = flg("bLookAway", s.lookAway);
 			 "; Safe to edit by hand while the game is closed; delete this file to return to the defaults.\n"
 			 "[General]\n";
 		f << "bStartOn = " << b(s.startOn) << "\niHotkey = " << s.hotkey << "\niWho = " << s.who << "\niNearbyWho = " << s.nearbyWho << "\nbIncludePlayer = " << b(s.includePlayer)
-		  << "\nbPlayerIdle = " << b(s.playerIdle) << "\nbPauseInConversation = " << b(s.pauseInConversation) << "\nfIdleDelay = " << s.idleDelay << "\nfIdleGiveUp = " << s.idleGiveUp
+		  << "\nbPlayerIdle = " << b(s.playerIdle) << "\nbPauseInConversation = " << b(s.pauseInConversation) << "\nbFollowSkyrimNet = " << b(s.followSkyrimNet) << "\nfIdleDelay = " << s.idleDelay << "\nfIdleGiveUp = " << s.idleGiveUp
 		  << "\nbUseOStim = " << b(s.useOStim) << "\nbUseSexLab = " << b(s.useSexLab) << "\nbUseFlowerGirls = " << b(s.useFlowerGirls)
 		  << "\nbNearby = " << b(s.nearby)<< "\nfNearbyRadius = " << s.nearbyRadius << "\niMaxNearby = " << s.maxNearby << "\nbNearbyOnScreen = " << b(s.nearbyOnScreen) << "\n";
 		f << "fStrength = " << s.strength << "\nfSpeed = " << s.speed << "\nfGiveUpAngle = " << s.giveUpAngle<< "\nfVerticalBoost = " << s.verticalBoost<< "\niGazeMode = " << s.gazeMode << "\nfMaleYawScale = " << s.maleYawScale<< "\nfMaleVertScale = " << s.maleVertScale << "\nfCrossScale = " << s.crossScale << "\n";
@@ -1707,6 +1816,9 @@ s.lookAway = flg("bLookAway", s.lookAway);
 			g_fgFaction = dh->LookupForm<RE::TESFaction>(0x5BEF2C, "FlowerGirls SE.esm");
 		}
 		logger::info("SexLab: {}   Flower Girls: {}", g_slFaction ? "found" : "not installed", g_fgFaction ? "found" : "not installed");
+
+		g_skyrimNet = ::GetModuleHandleW(L"SkyrimNet.dll") != nullptr;
+		logger::info("SkyrimNet: {}", !g_skyrimNet ? "not installed" : (g_cfg.followSkyrimNet ? "found, the eyes follow the heads it turns" : "found, but bFollowSkyrimNet is off"));
 
 		g_running = true;
 		g_lastTick = Clock::now();
