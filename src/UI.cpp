@@ -284,6 +284,13 @@ namespace UI
 			Note("Conversation camera mods (Cinematic Conversation Camera, Alternate Conversation Camera and similar) stage you and the character you are talking to for each other. With this on, nobody looks into the camera while a conversation is open (and for a second after), so the eye contact in the conversation is left to the game or to that mod. Everyone returns to the camera afterwards.");
 			Check("Pause during conversations", c.pauseInConversation, "On: no eye contact with the camera while the dialogue menu is open, for scene actors, nearby characters and your own character. Off: the old behaviour (scene actors keep looking at the camera, even in a conversation).");
 
+			const bool sn = (fw & 8u) != 0;
+			G::BeginDisabled(!sn);
+			Check("Follow SkyrimNet conversations", c.followSkyrimNet, "When SkyrimNet turns a character's head to someone (normally the one they are talking to), the eyes look at that person too: at you, or at another character. Look-ats set by quests and other mods are followed as well. Applies to everyone, whatever the Actors choice above; actors of the scene frameworks ticked above are left to their scene. Stops while the dialogue menu is open if 'Pause during conversations' is on. Off: only the head turns.");
+			G::EndDisabled();
+			G::SameLine();
+			G::TextDisabled(sn ? "(found)" : "(not installed)");
+
 			G::SeparatorText("Other characters nearby");
 			Note("Off by default. Turn it on and ordinary characters near the camera (followers, townsfolk, anyone) look at it too, even outside scenes. Who looks is chosen below. It skips anyone in combat, with a weapon drawn, or talking to you, and leaves their eyes natural when the camera is behind them.");
 			Check("Nearby characters look at the camera too", c.nearby, "On: ordinary characters near the camera also look at it, not only scene actors and your own character.");

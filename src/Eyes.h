@@ -25,6 +25,7 @@ int          maxNearby{ 5 };            // at most this many nearby characters a
 		float        nearbyRadius{ 12.0f };     // metres from the camera
 		int          nearbyWho{ 3 };            // who the nearby characters are: 0 everyone, 1 female only, 2 male only, 3 the same as 'who' (the default: as before)
 		bool         pauseInConversation{ true };  // nobody looks at the camera while a conversation is open (and for a moment after): conversation cameras stage the two people for each other
+		bool         followSkyrimNet{ true };      // with SkyrimNet installed: when it turns an NPC's head to someone, the eyes look at that person too
 
 		// ---- eye movement ----
 		float strength{ 1.0f };       // 0..1 multiplier on the look values
@@ -97,7 +98,7 @@ float        maleVertScale{ 1.0f };
 	std::int32_t Hotkey();
 	// FaceLab for the gaze: 0 not installed, 1 installed but older than the gaze layer (API v6), 2 ready
 	int FaceLabStatus();
-	// which scene frameworks were found at startup: bit 0 OStim API, bit 1 SexLab, bit 2 Flower Girls
+	// what was found at startup: bit 0 OStim API, bit 1 SexLab, bit 2 Flower Girls, bit 3 SkyrimNet
 	std::uint32_t Frameworks();
 	void SetKeyCapture(bool a_on);  // the menu is waiting for a new hotkey: the hotkey itself must not fire
 	bool IsKeyCapture();
